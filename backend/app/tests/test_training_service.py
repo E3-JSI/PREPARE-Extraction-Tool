@@ -13,6 +13,14 @@ def test_run_lifecycle_to_completed(session, sample_dataset, sample_record):
     assert run.dataset_id == sample_dataset.id
     assert svc.get_dataset_ids(session, run.id, role="train") == [sample_dataset.id]
 
+    # training records are saved before the trainer starts
+    sample_record.reviewed = True
+    session.add(sample_record)
+    session.commit()
+    svc.save_training_assignment(
+        session, run_id=run.id, train_record_ids=[sample_record.id]
+    )
+
     svc.mark_running(session, run.id)
     assert session.get(TrainingRun, run.id).status == "running"
 
@@ -22,8 +30,7 @@ def test_run_lifecycle_to_completed(session, sample_dataset, sample_record):
     assert [m.loss for m in sorted(metrics, key=lambda x: x.epoch)] == [0.5, 0.3]
 
     svc.record_evaluation(session, run.id, {"Drug": {"exact_f1": 0.8, "relaxed_f1": 0.9}})
-    model = svc.complete_run(session, run.id, output_path="/models/run.pt",
-                             record_ids=[sample_record.id])
+    model = svc.complete_run(session, run.id, output_path="/models/run.pt")
 
     refreshed = session.get(TrainingRun, run.id)
     assert refreshed.status == "completed"

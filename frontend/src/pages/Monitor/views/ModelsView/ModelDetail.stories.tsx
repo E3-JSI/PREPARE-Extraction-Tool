@@ -51,6 +51,25 @@ export const TrainedModel: Story = {
   },
 };
 
+/** Two runs trained on the same number of documents; the selected one (model 1) stays highlighted. */
+export const LearningCurveRepeatedRuns: Story = {
+  args: {
+    ...TrainedModel.args,
+    learningCurve: {
+      base_model: "urchade/gliner_small-v2.1",
+      validation_set_id: 7,
+      labels: ["Drug", "Disease", "Symptom"],
+      baseline_macro_f1: 0.29,
+      points: [
+        { run_id: 9, model_id: 3, name: "Run #9", num_train_documents: 15, macro_f1: 0.41 },
+        { run_id: 10, model_id: 2, name: "Run #10", num_train_documents: 33, macro_f1: 0.52 },
+        { run_id: 11, model_id: 1, name: "Run #11", num_train_documents: 33, macro_f1: 0.55 },
+        { run_id: 12, model_id: 4, name: "Run #12", num_train_documents: 46, macro_f1: 0.61 },
+      ],
+    },
+  },
+};
+
 /** The Default (bioner) row — no training history, no detail fetch. */
 export const DefaultModel: Story = {
   args: {

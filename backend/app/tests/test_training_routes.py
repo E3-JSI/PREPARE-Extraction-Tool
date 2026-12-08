@@ -67,6 +67,44 @@ def client():
         app.dependency_overrides.clear()
 
 
+@pytest.fixture
+def trainable_dataset(client):
+    """Make the client's dataset trainable: two reviewed records with a Drug term.
+
+    Training uses only reviewed records, and the default 10% validation split
+    needs at least two of them.
+    """
+    from app.models_db import SourceTerm
+
+    db = client.session
+    fixture_record = db.get(Record, client.run_record_id)
+    fixture_record.reviewed = True
+    second_record = Record(
+        patient_id="p2",
+        visit_date=datetime.now(timezone.utc),
+        text="aspirin",
+        reviewed=True,
+        dataset_id=client.dataset_id,
+    )
+    db.add_all([fixture_record, second_record])
+    db.commit()
+    db.refresh(second_record)
+
+    db.add_all(
+        [
+            SourceTerm(
+                value="aspirin",
+                label="Drug",
+                start_position=0,
+                end_position=7,
+                record_id=record_id,
+            )
+            for record_id in (fixture_record.id, second_record.id)
+        ]
+    )
+    db.commit()
+
+
 @pytest.fixture(autouse=True)
 def _no_trainer(monkeypatch):
     monkeypatch.setattr(
@@ -77,6 +115,7 @@ def _no_trainer(monkeypatch):
     )
 
 
+@pytest.mark.usefixtures("trainable_dataset")
 def test_start_creates_run(client):
     resp = client.post(
         "/api/v1/bioner/training/start",
@@ -216,6 +255,7 @@ def test_full_stats_scopes_reviewed_to_training_eligible(client):
     assert "Symptom" not in body["reviewedLabelDistribution"]
 
 
+@pytest.mark.usefixtures("trainable_dataset")
 def test_start_multi_dataset_records_links(client):
     from app.models_db import Dataset
     from app.services import training_service
@@ -302,6 +342,7 @@ def test_start_rejects_bad_val_ratio(client):
     assert resp.status_code == 422
 
 
+@pytest.mark.usefixtures("trainable_dataset")
 def test_start_rejects_concurrent_active_run(client):
     payload = {
         "dataset_id": client.dataset_id,
@@ -315,6 +356,7 @@ def test_start_rejects_concurrent_active_run(client):
     assert second.status_code == 409
 
 
+@pytest.mark.usefixtures("trainable_dataset")
 def test_start_propagates_bioner_busy_409(client, monkeypatch):
     """A 409 from bioner is surfaced with its machine-readable reason code.
 
@@ -557,6 +599,7 @@ def test_delete_run(client):
     assert follow.status_code == 200
 
 
+@pytest.mark.usefixtures("trainable_dataset")
 def test_start_training_snapshots_train_stats(client):
     """After POST /training/start the created run carries a populated train_stats."""
     from app.models_db import TrainingRun
@@ -970,6 +1013,7 @@ def test_training_start_sets_total_steps(client):
     assert run.train_stats["total_steps"] == 200
 
 
+@pytest.mark.usefixtures("trainable_dataset")
 def test_start_training_reconciles_stale_run(client, monkeypatch):
     """A 'running' run that bioner no longer tracks must not wedge new training."""
     from datetime import datetime, timedelta, timezone

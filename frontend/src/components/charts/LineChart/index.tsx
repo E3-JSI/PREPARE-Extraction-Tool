@@ -1,7 +1,7 @@
 import type { EChartsOption } from "echarts";
 
 import EChart from "../EChart";
-import { buildAxisTooltipFormatter } from "./tooltip";
+import { buildAxisTooltipFormatter, type AxisTooltipItem } from "./tooltip";
 
 export interface LineSeries {
   /** Series label shown in the legend and tooltip. */
@@ -18,6 +18,8 @@ export interface LineSeries {
   connectNulls?: boolean;
   /** Show a marker for every data point. */
   showSymbol?: boolean;
+  /** Draw only a marker per data point, with no connecting line. */
+  markersOnly?: boolean;
   /** Draw a larger marker over one specific point. */
   highlightPoint?: {
     x: string | number;
@@ -48,6 +50,8 @@ export interface LineChartProps {
   xAxisFormatter?: (value: string) => string;
   /** Format the tooltip header independently of x-axis labels. */
   tooltipXAxisFormatter?: (value: string) => string;
+  /** Build the whole tooltip (HTML) for the hovered x value, replacing the default body. */
+  tooltipFormatter?: (xValue: string) => string;
 }
 
 /** Generic multi-series line chart. */
@@ -65,23 +69,17 @@ const LineChart = ({
   valueFormatter,
   xAxisFormatter,
   tooltipXAxisFormatter,
+  tooltipFormatter,
 }: LineChartProps) => {
   const buildSeriesData = (values: (number | null)[]) => {
     if (xAxisType === "category") {
       return values;
     }
 
-    return values.map(
-      (value, index) =>
-        [
-          Number(xData[index]),
-          value ?? "-",
-        ] as [number, number | "-"]
-    );
+    return values.map((value, index) => [Number(xData[index]), value ?? "-"] as [number, number | "-"]);
   };
 
-  const tooltipXFormatter =
-    tooltipXAxisFormatter ?? xAxisFormatter;
+  const tooltipXFormatter = tooltipXAxisFormatter ?? xAxisFormatter;
 
   const option: EChartsOption = {
     grid: {
@@ -96,12 +94,13 @@ const LineChart = ({
     tooltip: {
       trigger: "axis",
       // Build the body ourselves so both the header (x) and series values (y) are formatted.
-      formatter:
-        valueFormatter || tooltipXFormatter
-          ? buildAxisTooltipFormatter(
-              valueFormatter,
-              tooltipXFormatter
-            )
+      formatter: tooltipFormatter
+        ? (params: unknown) => {
+            const items = params as AxisTooltipItem[];
+            return items.length ? tooltipFormatter(String(items[0].axisValue)) : "";
+          }
+        : valueFormatter || tooltipXFormatter
+          ? buildAxisTooltipFormatter(valueFormatter, tooltipXFormatter)
           : undefined,
     },
     xAxis:
@@ -113,8 +112,7 @@ const LineChart = ({
             nameGap: 28,
             axisLabel: xAxisFormatter
               ? {
-                  formatter: (value: number) =>
-                    xAxisFormatter(String(value)),
+                  formatter: (value: number) => xAxisFormatter(String(value)),
                 }
               : undefined,
           }
@@ -127,8 +125,7 @@ const LineChart = ({
             boundaryGap: false,
             axisLabel: xAxisFormatter
               ? {
-                  formatter: (value: string) =>
-                    xAxisFormatter(value),
+                  formatter: (value: string) => xAxisFormatter(value),
                 }
               : undefined,
           },
@@ -143,32 +140,31 @@ const LineChart = ({
     },
     series: series.map((s) => ({
       name: s.name,
-      type: "line",
       data: buildSeriesData(s.data),
-      smooth: s.smooth ?? true,
-      showSymbol: s.showSymbol ?? false,
-      connectNulls: s.connectNulls ?? false,
-      lineStyle: s.color ? { color: s.color, width: 2 } : { width: 2 },
       itemStyle: s.color ? { color: s.color } : undefined,
-      areaStyle: s.area ? { opacity: 0.08 } : undefined,
+      ...(s.markersOnly
+        ? { type: "scatter" as const, symbolSize: 7 }
+        : {
+            type: "line" as const,
+            smooth: s.smooth ?? true,
+            showSymbol: s.showSymbol ?? false,
+            connectNulls: s.connectNulls ?? false,
+            lineStyle: s.color ? { color: s.color, width: 2 } : { width: 2 },
+            areaStyle: s.area ? { opacity: 0.08 } : undefined,
+          }),
       markPoint: s.highlightPoint
         ? {
             silent: true,
             symbol: "circle",
-            symbolSize:
-              s.highlightPoint.symbolSize ?? 10,
+            symbolSize: s.highlightPoint.symbolSize ?? 10,
             label: { show: false },
             itemStyle: {
-              color:
-                s.highlightPoint.color ?? s.color,
+              color: s.highlightPoint.color ?? s.color,
             },
             data: [
               {
                 name: s.name,
-                coord: [
-                  s.highlightPoint.x,
-                  s.highlightPoint.y,
-                ],
+                coord: [s.highlightPoint.x, s.highlightPoint.y],
               },
             ],
           }

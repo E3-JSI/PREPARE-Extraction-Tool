@@ -213,10 +213,10 @@ def parse_concepts_file(file_path: str, required_columns: list, unwanted_ids: li
                         concept_code=row.get("concept_code"),
                         valid_start_date=datetime.strptime(
                             row["valid_start_date"], "%Y%m%d"
-                        ),
+                        ).replace(tzinfo=timezone.utc),
                         valid_end_date=datetime.strptime(
                             row["valid_end_date"], "%Y%m%d"
-                        ),
+                        ).replace(tzinfo=timezone.utc),
                         invalid_reason=row.get("invalid_reason"),
                     )
                     yield (concept, vocabulary_name)
