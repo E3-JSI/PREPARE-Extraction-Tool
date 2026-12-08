@@ -1,13 +1,22 @@
-import {
-  ChartState,
-  CHART_TOKENS,
-  LineChart,
-} from "@components/charts";
+import { format } from "echarts";
+
+import { ChartState, CHART_TOKENS, LineChart } from "@components/charts";
 import type { LearningCurvePoint } from "types";
 
 import { CHART } from "../../chartColors";
 
 const CHART_HEIGHT = 280;
+
+interface CurveRun {
+  documents: number;
+  label: string;
+  macroF1: number;
+  isSelected: boolean;
+}
+
+const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
+
+const formatPercent = (value: number) => `${(value * 100).toFixed(1)}%`;
 
 interface LearningCurveChartProps {
   points: LearningCurvePoint[];
@@ -15,38 +24,47 @@ interface LearningCurveChartProps {
   selectedModelId?: number | null;
 }
 
-const LearningCurveChart = ({
-  points,
-  baselineMacroF1,
-  selectedModelId,
-}: LearningCurveChartProps) => {
-  const sortedPoints = [...points].sort(
-    (a, b) =>
-      a.num_train_documents - b.num_train_documents ||
-      a.run_id - b.run_id
-  );
+const LearningCurveChart = ({ points, baselineMacroF1, selectedModelId }: LearningCurveChartProps) => {
+  const sortedPoints = [...points].sort((a, b) => a.num_train_documents - b.num_train_documents || a.run_id - b.run_id);
 
-  const selectedPoint = sortedPoints.find(
-    (point) => point.model_id === selectedModelId
-  );
+  const selectedPoint = sortedPoints.find((point) => point.model_id === selectedModelId);
 
   const baselineValue =
-    typeof baselineMacroF1 === "number" &&
-    Number.isFinite(baselineMacroF1)
-      ? baselineMacroF1
-      : null;
+    typeof baselineMacroF1 === "number" && Number.isFinite(baselineMacroF1) ? baselineMacroF1 : null;
 
-  const xData = [
-    ...(baselineValue === null ? [] : [0]),
-    ...sortedPoints.map(
-      (point) => point.num_train_documents
-    ),
+  // one entry per run, ordered by document count; the base model sits at 0
+  const runs: CurveRun[] = [
+    ...(baselineValue === null
+      ? []
+      : [{ documents: 0, label: "Base model", macroF1: baselineValue, isSelected: false }]),
+    ...sortedPoints.map((point) => ({
+      documents: point.num_train_documents,
+      label: point.name?.trim() || `Run #${point.run_id}`,
+      macroF1: point.macro_f1,
+      isSelected: point.model_id === selectedModelId,
+    })),
   ];
+  const xData = runs.map((run) => run.documents);
+  const f1Data = runs.map((run) => run.macroF1);
+  const runsAt = (documents: number) => runs.filter((run) => run.documents === documents);
 
-  const f1Data = [
-    ...(baselineValue === null ? [] : [baselineValue]),
-    ...sortedPoints.map((point) => point.macro_f1),
-  ];
+  // the line runs through the mean of runs that share a document count
+  const meanData = xData.map((documents, index) =>
+    xData.indexOf(documents) === index ? mean(runsAt(documents).map((run) => run.macroF1)) : null
+  );
+
+  const tooltipFormatter = (value: string) => {
+    const documents = Number(value);
+    const runsHere = runsAt(documents);
+    const rows = runsHere.map(
+      (run) =>
+        `${format.encodeHTML(run.label)}${run.isSelected ? " (this model)" : ""}: <b>${formatPercent(run.macroF1)}</b>`
+    );
+    if (runsHere.length > 1) {
+      rows.push(`Mean: <b>${formatPercent(mean(runsHere.map((run) => run.macroF1)))}</b>`);
+    }
+    return [`Training documents: ${documents.toLocaleString()}`, ...rows].join("<br/>");
+  };
 
   if (xData.length === 0) {
     return (
@@ -74,32 +92,29 @@ const LearningCurveChart = ({
         xAxisFormatter={(value) => {
           const numericValue = Number(value);
 
-          return baselineValue !== null && numericValue === 0
-            ? "Base model"
-            : numericValue.toLocaleString();
+          return baselineValue !== null && numericValue === 0 ? "Base model" : numericValue.toLocaleString();
         }}
-        tooltipXAxisFormatter={(value) => {
-          const numericValue = Number(value);
-
-          return baselineValue !== null && numericValue === 0
-            ? "Base model"
-            : `Training documents: ${numericValue.toLocaleString()}`;
-        }}
-        valueFormatter={(value) =>
-          `${(value * 100).toFixed(1)}%`
-        }
+        tooltipFormatter={tooltipFormatter}
+        valueFormatter={formatPercent}
         series={[
+          {
+            name: "Mean Macro F1",
+            data: meanData,
+            color: CHART.exactF1,
+            smooth: false,
+            connectNulls: true,
+          },
           {
             name: "Macro F1",
             data: f1Data,
             color: CHART.exactF1,
-            smooth: false,
-            showSymbol: true,
+            markersOnly: true,
             highlightPoint: selectedPoint
               ? {
                   x: selectedPoint.num_train_documents,
                   y: selectedPoint.macro_f1,
                   color: CHART_TOKENS.primary,
+                  symbolSize: 12,
                 }
               : undefined,
           },

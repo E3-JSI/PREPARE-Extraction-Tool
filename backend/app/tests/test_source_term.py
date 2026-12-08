@@ -47,3 +47,13 @@
 #     assert b"term_id,term_name,description" in response.content
 #     assert b"st1,Diabetes" in response.content
 
+
+from datetime import datetime, timezone
+
+from app.schemas import SourceTermUpdate
+
+
+def test_date_only_linked_visit_date_reads_as_utc():
+    """A date-only value from the API becomes a UTC datetime the database accepts."""
+    update = SourceTermUpdate(linked_visit_date="2024-01-05")
+    assert update.linked_visit_date == datetime(2024, 1, 5, tzinfo=timezone.utc)

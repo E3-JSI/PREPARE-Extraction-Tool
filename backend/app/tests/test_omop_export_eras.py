@@ -7,7 +7,7 @@ apart start a new condition_era / drug_era / dose_era row.
 import csv
 import io
 import zipfile
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 
@@ -30,8 +30,8 @@ def _add_mapped_terms(session, dataset, vocabulary, domain, concept_id, dates):
         concept_class_id="Clinical Finding",
         standard_concept="S",
         concept_code=concept_id,
-        valid_start_date=datetime(1970, 1, 1),
-        valid_end_date=datetime(2099, 12, 31),
+        valid_start_date=datetime(1970, 1, 1, tzinfo=timezone.utc),
+        valid_end_date=datetime(2099, 12, 31, tzinfo=timezone.utc),
         invalid_reason=None,
         vocabulary_id=vocabulary.id,
     )
@@ -43,9 +43,14 @@ def _add_mapped_terms(session, dataset, vocabulary, domain, concept_id, dates):
             cluster_id=cluster.id, concept_id=concept.id, status="approved"
         )
     )
+    # the export includes only reviewed records
     for d in dates:
         record = Record(
-            patient_id="p1", visit_date=d, text=domain, dataset_id=dataset.id
+            patient_id="p1",
+            visit_date=d,
+            text=domain,
+            reviewed=True,
+            dataset_id=dataset.id,
         )
         session.add(record)
         session.commit()
@@ -68,9 +73,9 @@ def export(session, sample_user, sample_dataset):
     session.add(vocabulary)
     session.commit()
     dates = [
-        datetime(2020, 1, 1),
-        datetime(2020, 1, 31),  # 30 days later: same era
-        datetime(2020, 6, 1),  # 122 days later: new era
+        datetime(2020, 1, 1, tzinfo=timezone.utc),
+        datetime(2020, 1, 31, tzinfo=timezone.utc),  # 30 days later: same era
+        datetime(2020, 6, 1, tzinfo=timezone.utc),  # 122 days later: new era
     ]
     _add_mapped_terms(session, sample_dataset, vocabulary, "Condition", "201826", dates)
     _add_mapped_terms(session, sample_dataset, vocabulary, "Drug", "1503297", dates)
