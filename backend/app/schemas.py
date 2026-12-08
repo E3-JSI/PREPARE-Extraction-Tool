@@ -1,11 +1,32 @@
 import re
 from math import ceil
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+from datetime import datetime, timezone
+from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 from app.models_db import Record, Concept, SourceTerm, Cluster, ProcessingStatus
+
+
+# ================================================
+# Shared field types
+# ================================================
+
+
+def _assume_utc(value: datetime) -> datetime:
+    """Read a datetime without a timezone, such as a date-only string, as UTC."""
+    return value.replace(tzinfo=timezone.utc) if value.utcoffset() is None else value
+
+
+# the database stores only timezone-aware datetimes
+UTCDatetime = Annotated[datetime, AfterValidator(_assume_utc)]
 
 
 # ================================================
@@ -345,7 +366,7 @@ class RecordCreate(BaseModel):
 
     patient_id: str
     seq_number: Optional[str] = None
-    visit_date: Optional[datetime] = None
+    visit_date: Optional[UTCDatetime] = None
     text: str
 
 
@@ -438,8 +459,8 @@ class ConceptCreate(BaseModel):
     concept_class_id: str
     standard_concept: Optional[str] = None
     concept_code: Optional[str] = None
-    valid_start_date: datetime
-    valid_end_date: datetime
+    valid_start_date: UTCDatetime
+    valid_end_date: UTCDatetime
     invalid_reason: Optional[str] = None
 
 
@@ -474,7 +495,7 @@ class SourceTermUpdate(BaseModel):
     """Model for updating a source term."""
 
     label: Optional[str] = None
-    linked_visit_date: Optional[datetime] = None
+    linked_visit_date: Optional[UTCDatetime] = None
 
 
 class SourceTermResponse(BaseModel):

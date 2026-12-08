@@ -16,7 +16,7 @@ os.environ.setdefault("ELASTICSEARCH_URL", "http://localhost:9200")
 os.environ.setdefault("SECRET_KEY", "test")
 os.environ.setdefault("JWT_SECRET_KEY", "test")
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException
@@ -77,8 +77,8 @@ def _seed(engine, *, already_mapped=False):
             concept_class_id="Ingredient",
             standard_concept="S",
             concept_code="123",
-            valid_start_date=datetime(1970, 1, 1),
-            valid_end_date=datetime(2099, 12, 31),
+            valid_start_date=datetime(1970, 1, 1, tzinfo=timezone.utc),
+            valid_end_date=datetime(2099, 12, 31, tzinfo=timezone.utc),
             invalid_reason=None,
             vocabulary_id=vocab.id,
         )

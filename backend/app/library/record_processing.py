@@ -48,7 +48,9 @@ def _visit_date_to_datetime(visit_date) -> Optional[datetime.datetime]:
         return visit_date.replace(hour=0, minute=0, second=0, microsecond=0)
 
     if isinstance(visit_date, datetime.date):
-        return datetime.datetime.combine(visit_date, datetime.time.min)
+        return datetime.datetime.combine(
+            visit_date, datetime.time.min, tzinfo=datetime.timezone.utc
+        )
 
     return None
 
