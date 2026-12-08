@@ -56,9 +56,8 @@ def _date_str(dt: object) -> str:
 def _query_export_rows(
     db: Session,
     dataset_id: int,
-    status_filter: Optional[str],
 ) -> List[dict]:
-    """Fetch all mapped source terms with patient/visit/concept data."""
+    """Fetch approved mappings for source terms in reviewed records."""
     LinkedTerm = aliased(SourceTerm)
     LinkedCluster = aliased(Cluster)
 
@@ -75,9 +74,6 @@ def _query_export_rows(
         .where(Record.reviewed == True)  # noqa: E712
         .where(SourceToConceptMap.status == "approved")
     )
-
-    if status_filter:
-        statement = statement.where(SourceToConceptMap.status == status_filter)
 
     results = db.exec(statement).all()
 
@@ -129,19 +125,17 @@ def _write_csv(rows: List[List], columns: List[str]) -> str:
 def build_omop_cdm_zip(
     dataset: Dataset,
     db: Session,
-    status_filter: Optional[str] = None,
 ) -> Tuple[bytes, str]:
     """Build an OMOP CDM ZIP containing per-table CSVs.
 
     Args:
         dataset: The Dataset to export.
         db: Database session.
-        status_filter: Optional mapping status filter.
 
     Returns:
         Tuple of (zip_bytes, filename).
     """
-    rows = _query_export_rows(db, dataset.id, status_filter)
+    rows = _query_export_rows(db, dataset.id)
 
     # ----- Build lookup maps -----
     # Use actual patient_id from database records

@@ -134,7 +134,7 @@ export function startTraining(payload: {
   learning_rate: number;
   train_batch_size: number;
 }) {
-  return apiRequest<{ run_id: number }>("/bioner/training/start", {
+  return apiRequest<{ run_id: number; alignment_warning?: string | null }>("/bioner/training/start", {
     method: "POST",
     body: JSON.stringify({
       dataset_ids: payload.dataset_ids,

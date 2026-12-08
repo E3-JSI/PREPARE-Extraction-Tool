@@ -1,12 +1,13 @@
 """Deterministic document-level splitting for GLiNER training."""
 
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from math import isfinite
 from random import Random
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import AbstractSet, Any, Dict, List, Sequence, Tuple
 
 
 Document = Dict[str, Any]
+MAX_CANDIDATE_GROUPS = 128
 
 
 def _stable_document_key(
@@ -50,12 +51,17 @@ def split_training_documents(
     val_ratio: float,
     selected_labels: Sequence[str],
     seed: int = 42,
+    *,
+    validation_excluded_record_ids: AbstractSet[int] = frozenset(),
 ) -> tuple[List[Document], List[Document]]:
     """Create a deterministic best-effort multilabel split.
 
     The function prioritizes label coverage and approximately preserves label
     and negative-document distributions. If perfect stratification is not
-    possible, it still returns the requested split size.
+    possible, it still returns the requested split size when enough records
+    are available for validation. When many distinct label combinations are
+    available, candidates are sampled using the seed. Excluded records are
+    eligible for training.
     """
     if not documents:
         raise ValueError(
@@ -129,12 +135,24 @@ def split_training_documents(
     negative_target = negative_total * validation_fraction
 
     ranked_indices = sorted(
-        range(len(documents)),
+        (
+            index
+            for index, document in enumerate(documents)
+            if document.get("record_id") not in validation_excluded_record_ids
+        ),
         key=lambda index: _stable_document_key(
             documents[index],
             index,
         ),
     )
+    if len(ranked_indices) < validation_size:
+        raise ValueError(
+            f"The requested split needs {validation_size} validation records, "
+            f"but only {len(ranked_indices)} were not used to train the base model. "
+            "Choose a smaller validation split, a separate evaluation dataset, "
+            "or a 100/0 split to train without validation."
+        )
+
     Random(seed).shuffle(ranked_indices)
 
     deterministic_rank = {
@@ -228,18 +246,34 @@ def split_training_documents(
             -deterministic_rank[index],
         )
 
+    # Candidates with the same labels have the same score apart from seeded
+    # rank, so only the first remaining candidate in each group can win.
+    candidates_by_labels: dict[tuple[str, ...], deque[int]] = defaultdict(deque)
+    for index in ranked_indices:
+        candidates_by_labels[document_labels[index]].append(index)
+    sample_rng = Random(seed)
+
     while len(validation_indices) < validation_size:
-        remaining_indices = [
-            index
-            for index in ranked_indices
-            if index not in validation_indices
-        ]
+        remaining_indices = [indices[0] for indices in candidates_by_labels.values()]
+        candidate_indices = (
+            sample_rng.sample(remaining_indices, MAX_CANDIDATE_GROUPS)
+            if len(remaining_indices) > MAX_CANDIDATE_GROUPS
+            else remaining_indices
+        )
 
         safe_indices = [
             index
-            for index in remaining_indices
+            for index in candidate_indices
             if training_loss_counts(index)[1] == 0
         ]
+        if not safe_indices and candidate_indices is not remaining_indices:
+            # A sample can miss safe candidates. Check all groups before
+            # allowing a label or negative stratum to disappear from training.
+            safe_indices = [
+                index
+                for index in remaining_indices
+                if training_loss_counts(index)[1] == 0
+            ]
 
         if safe_indices:
             best_index = max(
@@ -267,6 +301,10 @@ def split_training_documents(
 
         validation_indices.add(best_index)
         labels_in_document = document_labels[best_index]
+        group = candidates_by_labels[labels_in_document]
+        group.popleft()
+        if not group:
+            del candidates_by_labels[labels_in_document]
 
         if labels_in_document:
             validation_label_counts.update(

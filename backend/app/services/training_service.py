@@ -1,6 +1,7 @@
 """Training run lifecycle: create, progress, evaluate, complete/fail/stop."""
 
 from datetime import datetime, timezone
+from posixpath import normpath
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -24,20 +25,100 @@ from app.models_db import (
 from app.services import bioner_client, evaluation_service
 
 
+def _base_model_lineage_ids(db: Session, base_model: str) -> set[int]:
+    """Find recorded models in the selected base model's local ancestry."""
+    pending_paths = [base_model]
+    visited_paths: set[str] = set()
+    model_ids: set[int] = set()
+
+    while pending_paths:
+        path = pending_paths.pop().strip()
+        if not path:
+            continue
+        path = normpath(path).rstrip("/")
+        if path in visited_paths:
+            continue
+        visited_paths.add(path)
+
+        # BioNER stores trained model paths from its own filesystem.
+        matches = db.exec(
+            select(Model.id, Model.base_model).where(func.rtrim(Model.path, "/") == path)
+        ).all()
+        for model_id, parent_path in matches:
+            if model_id is not None:
+                model_ids.add(model_id)
+            if parent_path:
+                pending_paths.append(parent_path)
+
+    return model_ids
+
+
+def get_base_model_training_record_ids(db: Session, base_model: str) -> set[int]:
+    """Return records used to train a registered base model or its ancestors."""
+    model_ids = _base_model_lineage_ids(db, base_model)
+    if not model_ids:
+        return set()
+
+    records = select(ModelTrainRecordLink.record_id).where(
+        ModelTrainRecordLink.model_id.in_(model_ids)
+    )
+    return {record_id for record_id in db.exec(records) if record_id is not None}
+
+
+def _reusable_validation_sets():
+    """Select nonempty validation sets that still have all original records."""
+    remaining_record_count = (
+        select(func.count(ValidationSetRecordLink.record_id))
+        .where(ValidationSetRecordLink.validation_set_id == ValidationSet.id)
+        .correlate(ValidationSet)
+        .scalar_subquery()
+    )
+    return select(ValidationSet).where(
+        ValidationSet.original_record_count > 0,
+        ValidationSet.original_record_count == remaining_record_count,
+    )
+
+
 def get_latest_validation_set(
     db: Session,
     user_id: int,
     base_model: str,
 ) -> Optional[ValidationSet]:
-    """Find the newest validation set for this user and base model."""
-    return db.exec(
-        select(ValidationSet)
+    """Find the newest valid set that the base model has not trained on."""
+    unreviewed_records = (
+        select(ValidationSetRecordLink.record_id)
+        .join(Record, Record.id == ValidationSetRecordLink.record_id)
+        .where(ValidationSetRecordLink.validation_set_id == ValidationSet.id)
+        .where(Record.reviewed == False)  # noqa: E712
+        .correlate(ValidationSet)
+    )
+
+    candidates = (
+        _reusable_validation_sets()
         .where(ValidationSet.user_id == user_id)
         .where(ValidationSet.base_model == base_model.strip())
-        .order_by(
+        .where(~unreviewed_records.exists())
+    )
+    base_model_ids = _base_model_lineage_ids(db, base_model)
+    if base_model_ids:
+        overlapping_records = (
+            select(ValidationSetRecordLink.record_id)
+            .join(
+                ModelTrainRecordLink,
+                ModelTrainRecordLink.record_id == ValidationSetRecordLink.record_id,
+            )
+            .where(ValidationSetRecordLink.validation_set_id == ValidationSet.id)
+            .where(ModelTrainRecordLink.model_id.in_(base_model_ids))
+            .correlate(ValidationSet)
+        )
+        candidates = candidates.where(~overlapping_records.exists())
+
+    return db.exec(
+        candidates.order_by(
             ValidationSet.created_at.desc(),
             ValidationSet.id.desc(),
         )
+        .limit(1)
     ).first()
 
 
@@ -48,9 +129,9 @@ def get_validation_set_by_id(
     user_id: int,
     base_model: str,
 ) -> Optional[ValidationSet]:
-    """Find an exact validation set owned by this user and base model."""
+    """Find a specific reusable validation set for this user and base model."""
     return db.exec(
-        select(ValidationSet)
+        _reusable_validation_sets()
         .where(ValidationSet.id == validation_set_id)
         .where(ValidationSet.user_id == user_id)
         .where(ValidationSet.base_model == base_model.strip())
@@ -110,6 +191,7 @@ def create_validation_set(
     validation_set = ValidationSet(
         user_id=user_id,
         base_model=base_model,
+        original_record_count=len(unique_record_ids),
     )
 
     try:
@@ -272,7 +354,7 @@ def save_training_assignment(
 
         if validation_set is None:
             raise ValueError(
-                "The selected validation set does not belong to this "
+                "The selected validation set is not available for this "
                 "user and base model."
             )
 
@@ -285,8 +367,8 @@ def save_training_assignment(
             ).all()
         )
 
-        if not validation_ids:
-            raise ValueError("The validation set is empty.")
+        if len(validation_ids) != validation_set.original_record_count:
+            raise ValueError("The validation set is missing original records.")
 
         if validation_ids.intersection(unique_train_ids):
             raise ValueError(
@@ -458,46 +540,8 @@ def _ensure_model(db: Session, run: TrainingRun) -> Model:
     return model
 
 
-# Name marking the per-dataset baseline (default extraction model) Model row.
+# Name identifying legacy per-dataset baseline model rows.
 BASELINE_MODEL_NAME = "Base model"
-
-
-def _ensure_baseline_model(db: Session, run: TrainingRun) -> Model:
-    """Return the dataset's baseline Model row, creating one if absent.
-
-    The baseline represents the default extraction model (the run's starting
-    weights). It is kept as its own per-dataset Model row — separate from
-    trained-run models and from the extraction default row — so its evaluation
-    can be refreshed per dataset without disturbing other models, and so it
-    survives deletion of individual runs.
-    """
-    existing = db.exec(
-        select(Model)
-        .where(Model.dataset_id == run.dataset_id)
-        .where(Model.name == BASELINE_MODEL_NAME)
-    ).first()
-    if existing is not None:
-        return existing
-    model = Model(
-        name=BASELINE_MODEL_NAME,
-        version="baseline",
-        base_model=run.base_model,
-        dataset_id=run.dataset_id,
-        source="baseline",
-    )
-    db.add(model)
-    db.commit()
-    db.refresh(model)
-    return model
-
-
-def get_baseline_model(db: Session, dataset_id: int) -> Optional[Model]:
-    """Return the dataset's baseline (default extraction model) row, if any."""
-    return db.exec(
-        select(Model)
-        .where(Model.dataset_id == dataset_id)
-        .where(Model.name == BASELINE_MODEL_NAME)
-    ).first()
 
 
 def record_baseline_evaluation(
@@ -610,13 +654,27 @@ def complete_run(
     return model
 
 
-def fail_run(db: Session, run_id: int, message: str) -> None:
-    """Mark a run failed and remove its training record links."""
-    run = db.get(TrainingRun, run_id)
-    if run is None or run.status == "completed":
+def fail_run(
+    db: Session,
+    run_id: int,
+    message: str,
+    *,
+    created_validation_set_id: Optional[int] = None,
+) -> None:
+    """Mark a run failed and clean up records saved for it."""
+    run = db.exec(
+        select(TrainingRun)
+        .where(TrainingRun.id == run_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).first()
+
+    if run is not None and run.status == "completed":
+        return
+    if run is None and created_validation_set_id is None:
         return
 
-    if run.model_id is not None:
+    if run is not None and run.model_id is not None:
         train_links = db.exec(
             select(ModelTrainRecordLink).where(
                 ModelTrainRecordLink.model_id == run.model_id
@@ -626,9 +684,14 @@ def fail_run(db: Session, run_id: int, message: str) -> None:
         for link in train_links:
             db.delete(link)
 
-    run.status = "failed"
-    run.error_message = message
-    db.add(run)
+    if run is not None:
+        run.status = "failed"
+        run.error_message = message
+        db.add(run)
+
+    if created_validation_set_id is not None:
+        db.flush()
+        _delete_validation_set_if_unused(db, created_validation_set_id)
     db.commit()
 
 
@@ -901,6 +964,15 @@ def _delete_validation_set_if_unused(
     if validation_set_id is None:
         return
 
+    # Prevent a new model from referencing the set between the check and deletion.
+    validation_set = db.exec(
+        select(ValidationSet)
+        .where(ValidationSet.id == validation_set_id)
+        .with_for_update()
+    ).first()
+    if validation_set is None:
+        return
+
     remaining_model = db.exec(
         select(Model.id)
         .join(TrainingRun, TrainingRun.model_id == Model.id)
@@ -926,9 +998,7 @@ def _delete_validation_set_if_unused(
     for link in links:
         db.delete(link)
 
-    validation_set = db.get(ValidationSet, validation_set_id)
-    if validation_set is not None:
-        db.delete(validation_set)
+    db.delete(validation_set)
 
 
 def delete_run(db: Session, run_id: int) -> bool:
@@ -938,6 +1008,7 @@ def delete_run(db: Session, run_id: int) -> bool:
     relationship cascade. If the run produced a Model, that Model and its
     dependents (Evaluation rows, SourceTermEx extraction rows, train-record
     links) are removed too, so a deleted run leaves no orphaned artifacts.
+    Its validation set is removed once no remaining run uses it.
 
     Args:
         db (Session): Active DB session.
@@ -957,9 +1028,11 @@ def delete_run(db: Session, run_id: int) -> bool:
     for link in dataset_links:
         db.delete(link)
     db.flush()
+    validation_set_id = None
     if run.model_id is not None:
         model = db.get(Model, run.model_id)
         if model is not None:
+            validation_set_id = model.validation_set_id
             links = db.exec(
                 select(ModelTrainRecordLink).where(
                     ModelTrainRecordLink.model_id == model.id
@@ -971,6 +1044,8 @@ def delete_run(db: Session, run_id: int) -> bool:
             # ORM cascade removes the model's Evaluation + SourceTermEx rows.
             db.delete(model)
     db.delete(run)
+    db.flush()
+    _delete_validation_set_if_unused(db, validation_set_id)
     db.commit()
     return True
 

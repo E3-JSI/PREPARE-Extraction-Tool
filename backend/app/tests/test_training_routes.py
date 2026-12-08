@@ -703,6 +703,7 @@ def test_model_learning_curve_returns_sorted_comparable_runs(client):
     validation_set = ValidationSet(
         user_id=dataset.user_id,
         base_model="/models/base-model",
+        original_record_count=0,
     )
     db.add(validation_set)
     db.commit()
@@ -814,6 +815,85 @@ def test_model_learning_curve_returns_sorted_comparable_runs(client):
     assert body["points"][0]["macro_f1"] == pytest.approx(0.0)
     assert body["points"][1]["macro_f1"] == pytest.approx(0.7)
 
+
+def test_validation_record_deletion_preserves_learning_curve(client):
+    from app.models_db import Evaluation
+    from app.services import training_service
+
+    db = client.session
+    db.commit()
+    db.connection().exec_driver_sql("PRAGMA foreign_keys = ON")
+    dataset = db.get(Dataset, client.dataset_id)
+    retained_record = db.get(Record, client.run_record_id)
+    retained_record.reviewed = True
+    deleted_record = Record(
+        patient_id="p2",
+        visit_date=datetime.now(timezone.utc),
+        text="ibuprofen",
+        reviewed=True,
+        dataset_id=client.dataset_id,
+    )
+    db.add_all([retained_record, deleted_record])
+    db.commit()
+    deleted_record_id = deleted_record.id
+
+    model, run = _make_trained_model_with_run(client)
+    base_model = run.base_model
+    older_set = training_service.create_validation_set(
+        db,
+        user_id=dataset.user_id,
+        base_model=base_model,
+        record_ids=[retained_record.id],
+    )
+    latest_set = training_service.create_validation_set(
+        db,
+        user_id=dataset.user_id,
+        base_model=base_model,
+        record_ids=[retained_record.id, deleted_record_id],
+    )
+    model.validation_set_id = latest_set.id
+    run.status = "completed"
+    run.train_stats = {"train_size": 10}
+    db.add(
+        Evaluation(
+            label="Drug",
+            score={"exact_f1": 0.8},
+            dataset_id=client.dataset_id,
+            model_id=model.id,
+        )
+    )
+    db.commit()
+
+    latest_url = "/api/v1/bioner/training/validation-sets/latest"
+    curve_url = f"/api/v1/bioner/models/{model.id}/learning-curve"
+    params = {"base_model": base_model}
+    recommended = client.get(latest_url, params=params)
+    assert recommended.json()["validation_set_id"] == latest_set.id
+    original_curve = client.get(curve_url)
+    assert original_curve.status_code == 200
+    assert original_curve.json()["points"][0]["macro_f1"] == pytest.approx(0.8)
+
+    deleted = client.delete(
+        f"/api/v1/datasets/{client.dataset_id}/records/{deleted_record_id}"
+    )
+    assert deleted.status_code == 200
+    assert training_service.count_validation_set_records(db, latest_set.id) == 1
+    recommended = client.get(latest_url, params=params)
+    assert recommended.json()["validation_set_id"] == older_set.id
+
+    reused = client.post(
+        "/api/v1/bioner/training/start",
+        json={
+            "dataset_id": client.dataset_id,
+            "base_model": base_model,
+            "labels": ["Drug"],
+            "validation_set_id": latest_set.id,
+        },
+    )
+    assert reused.status_code == 404
+    historical_curve = client.get(curve_url)
+    assert historical_curve.status_code == 200
+    assert historical_curve.json() == original_curve.json()
 
 
 # ================================================

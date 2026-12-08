@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCheck, faPen, faRotate, faTrash, faXmark } from "@fortawesome/free-solid-svg-icons";
 
+import { ApiError } from "@api/client";
 import {
   deleteModel,
   getLearningCurve,
@@ -60,11 +61,18 @@ const activationTooltip = (m: DiscoveredModelSummary, currentEngine: string | nu
 // Presentational component — pure props, no API calls
 // ─────────────────────────────────────────────────────────────────
 
+type LearningCurveNotice = {
+  variant: "empty" | "error";
+  title: string;
+  message?: string;
+};
+
 export interface ModelDetailProps {
   detail: ModelDetailResponse | null;
   metrics: TrainingMetric[];
   learningCurve?: LearningCurveResponse | null;
   learningCurveLoading?: boolean;
+  learningCurveNotice?: LearningCurveNotice | null;
   /** Rendered inside the Evaluation group, after per-label eval (the container
    *  passes `<LiveEvalPanel/>` here so this component stays API-free). */
   liveEval?: ReactNode;
@@ -77,6 +85,7 @@ export const ModelDetail = ({
   metrics,
   learningCurve = null,
   learningCurveLoading = false,
+  learningCurveNotice = null,
   liveEval,
 }: ModelDetailProps) => {
   if (!detail) {
@@ -233,6 +242,8 @@ export const ModelDetail = ({
             message="Loading learning curve..."
             height={CHART_HEIGHT}
           />
+        ) : learningCurveNotice ? (
+          <ChartState {...learningCurveNotice} height={CHART_HEIGHT} />
         ) : (
           <LearningCurveChart
             points={learningCurve?.points ?? []}
@@ -344,6 +355,7 @@ const ModelsView = () => {
   const [metrics, setMetrics] = useState<TrainingMetric[]>([]);
   const [learningCurve, setLearningCurve] = useState<LearningCurveResponse | null>(null);
   const [loadingLearningCurve, setLoadingLearningCurve] = useState(false);
+  const [learningCurveNotice, setLearningCurveNotice] = useState<LearningCurveNotice | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [rescanning, setRescanning] = useState(false);
 
@@ -374,6 +386,7 @@ const ModelsView = () => {
       (model) => model.id === selectedId
     );
 
+    setLearningCurveNotice(null);
     if (
       selectedId == null ||
       selectedId < 0 ||
@@ -395,9 +408,20 @@ const ModelsView = () => {
           setLearningCurve(curve);
         }
       })
-      .catch(() => {
-        if (!cancelled) {
-          setLearningCurve(null);
+      .catch((error: unknown) => {
+        if (cancelled) return;
+
+        if (error instanceof ApiError && (error.status === 400 || error.status === 409)) {
+          setLearningCurveNotice({
+            variant: "empty",
+            title: "Learning curve unavailable",
+            message: error.message,
+          });
+        } else {
+          setLearningCurveNotice({
+            variant: "error",
+            title: "Could not load learning curve",
+          });
         }
       })
       .finally(() => {
@@ -662,6 +686,7 @@ const ModelsView = () => {
             metrics={metrics}
             learningCurve={learningCurve}
             learningCurveLoading={loadingLearningCurve}
+            learningCurveNotice={learningCurveNotice}
             liveEval={<LiveEvalPanel key={selectedId} modelId={selectedId} />}
           />
         )}

@@ -128,12 +128,13 @@ class ValidationSetRecordLink(SQLModel, table=True):
         default=None,
         foreign_key="record.id",
         primary_key=True,
-        ondelete="RESTRICT",
+        ondelete="CASCADE",
+        index=True,
     )
 
 
 class ValidationSet(SQLModel, table=True):
-    """An immutable validation document set shared by comparable runs."""
+    """A validation set shared by runs evaluated on its original documents."""
 
     __tablename__ = "validation_set"
     __table_args__ = (
@@ -152,6 +153,7 @@ class ValidationSet(SQLModel, table=True):
         nullable=False,
     )
     base_model: str
+    original_record_count: int
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc)
     )

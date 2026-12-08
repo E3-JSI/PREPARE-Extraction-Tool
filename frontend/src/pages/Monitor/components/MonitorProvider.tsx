@@ -447,6 +447,9 @@ const MonitorProvider = ({ children }: { children: ReactNode }) => {
       });
 
       setActiveRunId(data.run_id);
+      if (data.alignment_warning) {
+        toast.warning(data.alignment_warning);
+      }
       return true;
     } catch (err) {
       setIsTraining(false);

@@ -739,14 +739,6 @@ class ConceptHierarchy(BaseModel):
     related_concepts: List[Concept] = Field(default_factory=list)
 
 
-class MappingExportRequest(BaseModel):
-    """Request model for exporting mappings"""
-
-    status_filter: Optional[str] = (
-        None  # 'approved', 'pending', 'rejected', None for all
-    )
-
-
 class DistinctValuesOutput(BaseModel):
     """Response model for distinct filter values (domains, concept classes)."""
 
@@ -819,6 +811,7 @@ class GLiNERTrainingRequest(BaseModel):
 
 class TrainingStartResponse(BaseModel):
     run_id: int
+    alignment_warning: Optional[str] = None
 
 
 class ValidationSetSummary(BaseModel):

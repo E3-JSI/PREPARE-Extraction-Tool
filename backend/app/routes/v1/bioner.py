@@ -1179,8 +1179,8 @@ def start_training(
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=(
-                    "Saved validation set not found "
-                    "for this base model."
+                    "The saved validation set is unavailable for this base model. "
+                    "Select a different validation set under Change."
                 ),
             )
 
@@ -1247,20 +1247,48 @@ def start_training(
         eval_dataset_ids=eval_ids,
         train_stats=train_stats_snapshot,
     )
-    try:
-        available_training_data = (
-            gliner_data_service.load_reviewed_training_data(
-                db,
-                train_ids,
-                req.labels,
-            )
-        )
-        if not available_training_data:
-            raise ValueError(
-                "No eligible reviewed training documents were found."
-            )
+    run_id = run.id
+    created_validation_set_id = None
+    partial_token_records: dict[int, str] = {}
 
+    def patient_examples(record_labels: list[str]) -> str:
+        patient_ids = [label for label in record_labels if label][:3]
+        if not patient_ids:
+            return ""
+
+        remaining = len(record_labels) - len(patient_ids)
+        more = f" (+{remaining} more)" if remaining else ""
+        return f" Patient IDs: {', '.join(patient_ids)}{more}."
+
+    def alignment_warning(*, include_patient_ids: bool = True) -> Optional[str]:
+        count = len(partial_token_records)
+        if count == 0:
+            return None
+
+        records = "record" if count == 1 else "records"
+        summary = (
+            f"Skipped {count} reviewed {records} because an annotation starts or ends "
+            "inside a word."
+        )
+        return (
+            summary + patient_examples(list(partial_token_records.values()))
+            if include_patient_ids
+            else summary
+        )
+
+    def fail_start(message: str) -> None:
+        db.rollback()
+        training_service.fail_run(
+            db, run_id, message, created_validation_set_id=created_validation_set_id
+        )
+
+    try:
         validation_set = selected_validation_set
+        base_training_record_ids = (
+            training_service.get_base_model_training_record_ids(db, req.base_model)
+            if validation_set is not None or eval_ids or effective_val_ratio > 0
+            else set()
+        )
 
         if validation_set is not None:
             validation_record_ids = [
@@ -1268,8 +1296,15 @@ def start_training(
                 for record in validation_set.records
                 if record.id is not None
             ]
-            if not validation_record_ids:
-                raise ValueError("The saved validation set is empty.")
+            if len(validation_record_ids) != validation_set.original_record_count:
+                raise gliner_data_service.SavedValidationRecordsError(
+                    "Some records in the saved validation set are no longer available."
+                )
+            if base_training_record_ids.intersection(validation_record_ids):
+                raise gliner_data_service.SavedValidationRecordsError(
+                    "The saved validation set contains records already used "
+                    "to train the base model."
+                )
 
             validation_data = (
                 gliner_data_service.load_reviewed_records_by_ids(
@@ -1277,9 +1312,24 @@ def start_training(
                     validation_record_ids,
                     current_user.id,
                     req.labels,
+                    partial_token_records=partial_token_records,
                 )
             )
 
+        available_training_data = (
+            gliner_data_service.load_reviewed_training_data(
+                db,
+                train_ids,
+                req.labels,
+                partial_token_records=partial_token_records,
+            )
+        )
+        if not available_training_data:
+            raise ValueError(
+                "No eligible reviewed training documents were found."
+            )
+
+        if validation_set is not None:
             validation_id_set = set(validation_record_ids)
             training_data = [
                 document
@@ -1294,6 +1344,7 @@ def start_training(
                         db,
                         eval_ids,
                         req.labels,
+                        partial_token_records=partial_token_records,
                     )
                 )
 
@@ -1301,12 +1352,24 @@ def start_training(
                     raise ValueError(
                         "No eligible reviewed validation documents were found."
                     )
+                validation_data = [
+                    document
+                    for document in validation_data
+                    if document["record_id"] not in base_training_record_ids
+                ]
+                if not validation_data:
+                    raise ValueError(
+                        "The base model has already trained on all eligible records in "
+                        "the selected evaluation datasets. Choose a different evaluation "
+                        "dataset under Change."
+                    )
             else:
                 training_data, validation_data = (
                     training_split_service.split_training_documents(
                         available_training_data,
                         effective_val_ratio,
                         req.labels,
+                        validation_excluded_record_ids=base_training_record_ids,
                     )
                 )
 
@@ -1320,6 +1383,7 @@ def start_training(
                         for document in validation_data
                     ],
                 )
+                created_validation_set_id = validation_set.id
 
         if not training_data:
             raise ValueError(
@@ -1335,7 +1399,7 @@ def start_training(
 
         training_service.save_training_assignment(
             db,
-            run_id=run.id,
+            run_id=run_id,
             train_record_ids=[
                 document["record_id"]
                 for document in training_data
@@ -1354,7 +1418,7 @@ def start_training(
 
         bioner_client.start_training(
             {
-                "run_id": run.id,
+                "run_id": run_id,
                 "base_model": req.base_model,
                 "labels": req.labels,
                 "training_data": training_data,
@@ -1373,25 +1437,42 @@ def start_training(
         # silently landing as "failed".
         resp = exc.response
         if resp is not None and resp.status_code == status.HTTP_409_CONFLICT:
-            training_service.fail_run(db, run.id, "trainer busy: run not started")
+            fail_start("trainer busy: run not started")
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=_bioner_conflict_detail(resp),
             ) from exc
-        training_service.fail_run(db, run.id, f"failed to start trainer: {exc}")
+        fail_start(f"failed to start trainer: {exc}")
+
+    except gliner_data_service.SavedValidationRecordsError as exc:
+        message = str(exc)
+        fail_start(message)
+
+        recovery = (
+            "Review or correct the affected records, or select a different "
+            "validation set under Change."
+            if exc.record_labels
+            else "Select a different validation set under Change."
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"{message}{patient_examples(exc.record_labels)} {recovery}",
+        ) from exc
 
     except ValueError as exc:
         message = str(exc)
-        training_service.fail_run(db, run.id, message)
+        summary = alignment_warning(include_patient_ids=False)
+        fail_start(f"{message} {summary}" if summary else message)
 
+        warning = alignment_warning()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=message,
+            detail=f"{message} {warning}" if warning else message,
         ) from exc
 
     except Exception as exc:  # trainer unreachable -> mark failed, but still return run
-        training_service.fail_run(db, run.id, f"failed to start trainer: {exc}")
-    return TrainingStartResponse(run_id=run.id)
+        fail_start(f"failed to start trainer: {exc}")
+    return TrainingStartResponse(run_id=run_id, alignment_warning=alignment_warning())
 
 
 @router.post("/training/stop/{run_id}", response_model=MessageOutput)
@@ -1757,36 +1838,35 @@ def dataset_runs_evaluations(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_session),
 ):
-    out = []
-
-    # Prepend the default extraction model as a baseline (run_id 0, not a real
-    # run) so trained runs can be compared against the starting point. Only
-    # included once it has been evaluated on this dataset's eval split.
-    baseline = training_service.get_baseline_model(db, dataset_id)
-    if baseline is not None:
-        baseline_per_label = _scores_only(
-            evaluation_service.get_per_label(db, baseline.id)
+    """Return each run's trained and baseline scores for the requested dataset."""
+    dataset = db.get(Dataset, dataset_id)
+    if dataset is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Dataset not found"
         )
-        if baseline_per_label:
-            out.append(
-                {
-                    "run_id": 0,
-                    "name": "Base model",
-                    "is_baseline": True,
-                    "per_label": baseline_per_label,
-                }
-            )
+    if dataset.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to access this dataset",
+        )
 
     runs = db.exec(
         select(TrainingRun).where(TrainingRun.dataset_id == dataset_id)
     ).all()
-    for r in runs:
+    out = []
+    for run in runs:
         per_label = (
-            _scores_only(evaluation_service.get_per_label(db, r.model_id))
-            if r.model_id
+            _scores_only(evaluation_service.get_per_label(db, run.model_id))
+            if run.model_id
             else {}
         )
-        out.append({"run_id": r.id, "per_label": per_label})
+        out.append(
+            {
+                "run_id": run.id,
+                "per_label": per_label,
+                "baseline_per_label": _scores_only(run.baseline_per_label or {}),
+            }
+        )
     return out
 
 
