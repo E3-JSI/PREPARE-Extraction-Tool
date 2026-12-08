@@ -104,7 +104,7 @@ export async function getConceptHierarchy(conceptId: number): Promise<ConceptHie
   return apiRequest<ConceptHierarchy>(`/datasets/concepts/${conceptId}/hierarchy`);
 }
 
-export async function exportMappings(datasetId: number, statusFilter?: string): Promise<void> {
+export async function exportMappings(datasetId: number): Promise<void> {
   const token = getToken();
   const headers: HeadersInit = {};
 
@@ -112,8 +112,7 @@ export async function exportMappings(datasetId: number, statusFilter?: string): 
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  const params = statusFilter ? `?status_filter=${encodeURIComponent(statusFilter)}` : "";
-  const response = await fetch(`${API_BASE_URL}/datasets/${datasetId}/mappings/export${params}`, { headers });
+  const response = await fetch(`${API_BASE_URL}/datasets/${datasetId}/mappings/export`, { headers });
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({ detail: "Export failed" }));

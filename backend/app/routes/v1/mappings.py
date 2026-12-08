@@ -762,15 +762,14 @@ def get_concept_hierarchy(
     response_class=StreamingResponse,
     status_code=status.HTTP_200_OK,
     summary="Export OMOP CDM tables",
-    description="Export mappings as OMOP CDM tables in a ZIP of CSVs",
+    description="Export approved mappings from reviewed records as a ZIP of OMOP CDM CSVs",
 )
 def export_mappings(
     dataset_id: int,
-    status_filter: Optional[str] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_session),
 ):
-    """Export mappings as OMOP CDM ZIP.
+    """Export approved mappings from reviewed records as an OMOP CDM ZIP.
 
     Generates separate CSV files per OMOP CDM table, routed by
     concept domain_id, and returns them as a single ZIP archive.
@@ -780,7 +779,7 @@ def export_mappings(
         raise HTTPException(status_code=404, detail="Dataset not found")
     verify_dataset_ownership(dataset, current_user.id)
 
-    zip_bytes, filename = build_omop_cdm_zip(dataset, db, status_filter)
+    zip_bytes, filename = build_omop_cdm_zip(dataset, db)
 
     return StreamingResponse(
         iter([zip_bytes]),
