@@ -142,6 +142,8 @@ export interface SourceTerm {
   manual_linked_visit_date?: boolean | null;
   linked_date_term_id?: number | null;
   links?: SourceTermLink[];
+  score?: number | null;
+  automatically_extracted?: boolean;
 }
 
 export interface SourceTermCreate {

@@ -6,6 +6,7 @@ import { getLabelColorClass } from "@/utils/labelColors";
 import type { SourceTerm, SourceTermCreate, SourceTermLink } from "@/types";
 
 import LinkArrowOverlay from "./LinkArrowOverlay";
+import { getUnsureIds, formatScore } from "./confidence";
 import styles from "./styles.module.css";
 
 export interface AnnotatableTextProps {
@@ -23,6 +24,7 @@ export interface AnnotatableTextProps {
   onSpanLinkClick?: (termId: number) => void;
   getCompatibleLabels?: (label: string) => string[];
   isRelationLabel?: (label: string) => boolean;
+  showConfidence?: boolean;
 }
 
 const AnnotatableText: React.FC<AnnotatableTextProps> = ({
@@ -39,9 +41,11 @@ const AnnotatableText: React.FC<AnnotatableTextProps> = ({
   onSpanLinkClick,
   getCompatibleLabels,
   isRelationLabel,
+  showConfidence = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [hoveredTermId, setHoveredTermId] = useState<number | null>(null);
+  const unsureIds = useMemo(() => getUnsureIds(annotations), [annotations]);
 
   const hoveredConnectedIds = useMemo(() => {
     if (hoveredTermId === null) return new Set<number>();
@@ -273,6 +277,7 @@ const AnnotatableText: React.FC<AnnotatableTextProps> = ({
                   [styles["highlighted-term--already-linked"]]: alreadyLinked,
                   [styles["highlighted-term--not-linkable"]]: isNotLinkable,
                   [styles["highlighted-term--arc-hover"]]: !linkMode && hoveredConnectedIds.has(term.id),
+                  [styles["highlighted-term--unsure"]]: showConfidence && unsureIds.has(term.id),
                 })}
                 title={`${term.label}: ${term.value}`}
                 onMouseEnter={() => {
@@ -291,6 +296,16 @@ const AnnotatableText: React.FC<AnnotatableTextProps> = ({
                 }}
               >
                 {segment.content}
+                {showConfidence && term.score != null && (
+                  <span
+                    className={classNames(styles["confidence-badge"], {
+                      [styles["confidence-badge--unsure"]]: unsureIds.has(term.id),
+                    })}
+                    aria-hidden="true"
+                  >
+                    {formatScore(term.score)}
+                  </span>
+                )}
                 {term.links && term.links.length > 0 && (
                   <span className={styles["highlighted-term__link-badge"]} aria-hidden="true">
                     🔗

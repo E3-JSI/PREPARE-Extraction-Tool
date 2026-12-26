@@ -28,6 +28,7 @@ import type { SourceTermCreate } from "@/types";
 import styles from "./styles.module.css";
 
 const TERMS_DRAWER_STORAGE_KEY = "prepare.termExtraction.termsDrawerOpen";
+const CONFIDENCE_STORAGE_KEY = "prepare.termExtraction.showConfidence";
 
 const DatasetTermExtraction: React.FC = () => {
   const { datasetId } = useParams<{ datasetId: string }>();
@@ -43,6 +44,11 @@ const DatasetTermExtraction: React.FC = () => {
   const [isTermsDrawerOpen, setIsTermsDrawerOpen] = useState(
     () => localStorage.getItem(TERMS_DRAWER_STORAGE_KEY) !== "false"
   );
+  const [showConfidence, setShowConfidence] = useState(() => localStorage.getItem(CONFIDENCE_STORAGE_KEY) === "true");
+  const handleToggleConfidence = (value: boolean) => {
+    setShowConfidence(value);
+    localStorage.setItem(CONFIDENCE_STORAGE_KEY, String(value));
+  };
   const [flashedTermId, setFlashedTermId] = useState<number | null>(null);
   const flashTimeoutRef = useRef<number | null>(null);
 
@@ -785,6 +791,14 @@ const DatasetTermExtraction: React.FC = () => {
                     )}
                   </h2>
                   <div className={styles["record-text-panel__actions"]}>
+                    <label className={styles["confidence-toggle"]} title="Show how sure the model is about each label">
+                      <input
+                        type="checkbox"
+                        checked={showConfidence}
+                        onChange={(e) => handleToggleConfidence(e.target.checked)}
+                      />
+                      Show model confidence
+                    </label>
                     <Button
                       variant="outline"
                       size="small"
@@ -824,6 +838,13 @@ const DatasetTermExtraction: React.FC = () => {
                 </div>
                 <div className={styles["record-text-panel__body"]}>
                   <div className={styles["record-text-panel__content"]}>
+                    {showConfidence && (
+                      <p className={styles["confidence-guide"]}>
+                        <span className={styles["confidence-guide__red"]}>Red numbers with a dashed border</span>: the
+                        model is unsure about these labels, so check them first. Black numbers: the model is sure, so
+                        these can usually stay as they are.
+                      </p>
+                    )}
                     {isLoadingTerms ? (
                       <div className={styles.loading}>Loading...</div>
                     ) : (
@@ -833,6 +854,7 @@ const DatasetTermExtraction: React.FC = () => {
                         labels={dataset?.labels ?? []}
                         focusedTermId={focusedTermId}
                         onTermClick={handleHighlightClick}
+                        showConfidence={showConfidence}
                       />
                     )}
                   </div>
@@ -884,6 +906,7 @@ const DatasetTermExtraction: React.FC = () => {
               ? `Patient ${selectedRecord.patient_id}${selectedRecord.seq_number ? ` · #${selectedRecord.seq_number}` : ""}`
               : undefined
           }
+          showConfidence={showConfidence}
         />
 
         {/* Toast notifications */}

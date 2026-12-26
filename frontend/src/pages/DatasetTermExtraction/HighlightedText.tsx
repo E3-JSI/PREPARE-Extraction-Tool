@@ -6,6 +6,7 @@ import { getLabelColorClass } from "@/utils/labelColors";
 import type { SourceTerm } from "@/types";
 
 import LinkArrowOverlay from "./LinkArrowOverlay";
+import { getUnsureIds, formatScore } from "./confidence";
 import styles from "./styles.module.css";
 
 interface HighlightedTextProps {
@@ -14,11 +15,20 @@ interface HighlightedTextProps {
   labels: string[];
   focusedTermId?: number | null;
   onTermClick?: (termId: number) => void;
+  showConfidence?: boolean;
 }
 
-const HighlightedText: React.FC<HighlightedTextProps> = ({ text, terms, labels, focusedTermId, onTermClick }) => {
+const HighlightedText: React.FC<HighlightedTextProps> = ({
+  text,
+  terms,
+  labels,
+  focusedTermId,
+  onTermClick,
+  showConfidence = false,
+}) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [hoveredTermId, setHoveredTermId] = useState<number | null>(null);
+  const unsureIds = useMemo(() => getUnsureIds(terms), [terms]);
 
   const segments = useMemo(() => {
     if (!terms.length) {
@@ -83,6 +93,7 @@ const HighlightedText: React.FC<HighlightedTextProps> = ({ text, terms, labels, 
             className={classNames(styles["highlighted-term"], styles[getLabelColorClass(segment.term.label, labels)], {
               [styles["highlighted-term--focused"]]: focusedTermId === segment.term.id,
               [styles["highlighted-term--arc-hover"]]: hoveredConnectedIds.has(segment.term.id),
+              [styles["highlighted-term--unsure"]]: showConfidence && unsureIds.has(segment.term.id),
             })}
             title={
               segment.term.links && segment.term.links.length > 0
@@ -96,6 +107,16 @@ const HighlightedText: React.FC<HighlightedTextProps> = ({ text, terms, labels, 
             onClick={() => onTermClick?.(segment.term.id)}
           >
             {segment.content}
+            {showConfidence && segment.term.score != null && (
+              <span
+                className={classNames(styles["confidence-badge"], {
+                  [styles["confidence-badge--unsure"]]: unsureIds.has(segment.term.id),
+                })}
+                aria-hidden="true"
+              >
+                {formatScore(segment.term.score)}
+              </span>
+            )}
             {segment.term.links && segment.term.links.length > 0 && (
               <span className={styles["highlighted-term__link-badge"]} aria-hidden="true">
                 🔗

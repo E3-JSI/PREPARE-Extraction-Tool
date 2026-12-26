@@ -1,4 +1,4 @@
-import React, { useEffect, useCallback, useState, useRef } from "react";
+import React, { useEffect, useCallback, useState, useRef, useMemo } from "react";
 import classNames from "classnames";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faChevronLeft, faChevronRight, faCheck } from "@fortawesome/free-solid-svg-icons";
@@ -10,6 +10,7 @@ import Button from "@components/Button";
 import { getLabelColorClass } from "@/utils/labelColors";
 import { tryParseWithDateFns } from "@/utils/dateUtils";
 import AnnotatableText from "./AnnotatableText";
+import { getUnsureIds, formatScore } from "./confidence";
 
 import type { SourceTerm, SourceTermCreate, LabelRelation, SourceTermLink } from "@/types";
 
@@ -40,6 +41,7 @@ export interface AnnotationSidebarProps {
   isReviewed?: boolean;
   readOnly?: boolean;
   recordInfo?: string;
+  showConfidence?: boolean;
 }
 
 const AnnotationSidebar: React.FC<AnnotationSidebarProps> = ({
@@ -66,10 +68,12 @@ const AnnotationSidebar: React.FC<AnnotationSidebarProps> = ({
   isReviewed = false,
   readOnly = false,
   recordInfo,
+  showConfidence = false,
 }) => {
   // Link mode state
   const [linkMode, setLinkMode] = useState(false);
   const [linkFromId, setLinkFromId] = useState<number | null>(null);
+  const unsureIds = useMemo(() => getUnsureIds(annotations), [annotations]);
 
   const exitLinkMode = useCallback(() => {
     setLinkMode(false);
@@ -347,6 +351,14 @@ const AnnotationSidebar: React.FC<AnnotationSidebarProps> = ({
           )}
         </div>
 
+        {showConfidence && (
+          <div className={styles["confidence-guide"]}>
+            <span className={styles["confidence-guide__red"]}>Red numbers with a dashed border</span>: the model is
+            unsure about these labels, so check them first. Black numbers: the model is sure, so these can usually stay
+            as they are.
+          </div>
+        )}
+
         {/* Labels row */}
         <div className={styles["label-section"]}>
           <span className={styles["label-section__title"]}>Labels</span>
@@ -433,6 +445,7 @@ const AnnotationSidebar: React.FC<AnnotationSidebarProps> = ({
                 onSpanLinkClick={handleSpanLinkClick}
                 getCompatibleLabels={getCompatibleLabels}
                 isRelationLabel={isRelationLabel}
+                showConfidence={showConfidence}
               />
             </div>
           </div>
@@ -469,6 +482,15 @@ const AnnotationSidebar: React.FC<AnnotationSidebarProps> = ({
                         >
                           {annotation.label}
                         </span>
+                        {showConfidence && annotation.score != null && (
+                          <span
+                            className={classNames(styles["annotation-item__score"], {
+                              [styles["annotation-item__score--unsure"]]: unsureIds.has(annotation.id),
+                            })}
+                          >
+                            {formatScore(annotation.score)}
+                          </span>
+                        )}
                         {!linkMode && (
                           <Button
                             variant="ghost"
